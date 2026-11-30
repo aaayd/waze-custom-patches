@@ -60,6 +60,12 @@ them sooner, run the workflow with `force` and download its build artifacts.
 Changing the patch series does not bypass the Waze version gate or update the
 public Morphe source. The publishing step rechecks the gate before any upload.
 
+To test independently of APKMirror availability, set `force=true` and
+`fixture_version=5.28.90.901` in the manual workflow. This explicitly selects a
+full-support version from the pinned manifest and downloads its verified mirror.
+It still rebuilds the entire compatibility matrix. This mode never publishes or
+updates Morphe's public source; it is not a fallback for failed live discovery.
+
 ## Repository setup
 
 The workflow requires these encrypted repository Actions secrets:
