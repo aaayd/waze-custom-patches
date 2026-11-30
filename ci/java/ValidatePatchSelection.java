@@ -153,6 +153,17 @@ public class ValidatePatchSelection {
         var post = runtimeApi(classes, nativeType, "Post", "Z", true, "Ljava/lang/Runnable;");
         if (AccessFlags.SYNTHETIC.isSet(post.getAccessFlags())) {
             var code = instructions(post);
+            if (code.size() == 3 && code.get(0).getOpcode() == Opcode.INVOKE_STATIC) {
+                var call = (FiveRegisterInstruction) code.get(0);
+                var ref = (MethodReference) ((ReferenceInstruction) call).getReference();
+                require(ref.getDefiningClass().equals(nativeType) && !ref.getName().equals("Post") &&
+                    call.getRegisterCount() == 1 && call.getRegisterC() == post.getImplementation().getRegisterCount() - 1 &&
+                    code.get(1).getOpcode() == Opcode.MOVE_RESULT && code.get(2).getOpcode() == Opcode.RETURN &&
+                    ((OneRegisterInstruction) code.get(1)).getRegisterA() == ((OneRegisterInstruction) code.get(2)).getRegisterA(),
+                    "Queue alias changed the runnable or result");
+                post = runtimeApi(classes, nativeType, ref.getName(), "Z", true, "Ljava/lang/Runnable;");
+                code = instructions(post);
+            }
             require(code.size() == 7 && code.get(0).getOpcode() == Opcode.SGET_OBJECT &&
                 code.get(2).getOpcode() == Opcode.INVOKE_VIRTUAL, "Unexpected native enqueue bridge");
             var field = (FieldReference) ((ReferenceInstruction) code.get(0)).getReference();
@@ -164,8 +175,12 @@ public class ValidatePatchSelection {
                 if (owner == null) return false;
                 boolean dispatcher = false;
                 for (var method : owner.getMethods()) if (method.getName().equals("nativeMsgDispatcherNTV") && AccessFlags.NATIVE.isSet(method.getAccessFlags())) dispatcher = true;
-                return dispatcher && call.getParameterTypes().equals(List.of("Ljava/lang/Runnable;")) && call.getReturnType().equals("Z");
-            }), "Queue bridge targets the wrong dispatcher");
+                return dispatcher && (call.getParameterTypes().equals(List.of("Ljava/lang/Runnable;")) ||
+                    call.getParameterTypes().equals(List.of("Ljava/lang/Runnable;", "Ljava/lang/Runnable;", "J"))) && call.getReturnType().equals("Z");
+            }) || (methodCalls(target).stream().anyMatch(call -> call.getDefiningClass().equals("Landroid/os/Message;") &&
+                call.getName().equals("obtain") && call.getParameterTypes().equals(List.of("Landroid/os/Handler;", "I", "Ljava/lang/Object;"))) &&
+                methodCalls(target).stream().anyMatch(call -> call.getDefiningClass().equals("Landroid/os/Message;") && call.getName().equals("sendToTarget"))),
+                "Queue bridge targets the wrong dispatcher");
             // Execute the actual emitted bridge: null singleton, queue rejection and acceptance.
             for (boolean available : List.of(false, true)) for (boolean accepted : List.of(false, true)) {
                 Object receiver = new Object(), runnable = new Object();
@@ -336,9 +351,11 @@ public class ValidatePatchSelection {
                     }
                 }
             }
-            for (var method : methods(classes)) if ((method.getDefiningClass().equals("Lcom/waze/ConfigManager;") &&
-                    Set.of("onConfigSyncedFromServer", "onConfigSynced").contains(method.getName())) ||
-                    (method.getDefiningClass().equals("Lcom/waze/ConfigManagerBase;") && method.getName().equals("onConfigSyncedFromServerJNI"))) {
+            Set<String> configOwners = new HashSet<>();
+            var configOwner = classes.get("Lcom/waze/ConfigManager;");
+            while (configOwner != null) { configOwners.add(configOwner.getType()); configOwner = classes.get(configOwner.getSuperclass()); }
+            for (var method : methods(classes)) if (configOwners.contains(method.getDefiningClass()) &&
+                    Set.of("onConfigSyncedFromServerJNI", "onConfigSyncedJNI").contains(method.getName())) {
                 for (var instruction : method.getImplementation().getInstructions())
                     if (calls(instruction, feature[0], "scheduleApply")) syncHooks++;
             }

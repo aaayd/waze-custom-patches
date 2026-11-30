@@ -34,8 +34,10 @@ public class MutateBindingFixture {
             type.equals("Lcom/waze/settings/tree/views/WazeSettingsView;") && Set.of("N", "P", "B").contains(name) ||
             Set.of("Lcom/waze/config/b;", "Lcom/waze/config/c;").contains(type) && name.equals("a") ||
             type.startsWith("Lcom/waze/config/") && name.equals("e") && method.getParameterTypes().isEmpty() && method.getReturnType().equals("I") ||
-            type.equals("Lcom/waze/NativeManager;") && Set.of("getInstance", "isAppStarted", "onlineInit").contains(name) ||
-            type.equals("Lcom/waze/ConfigManager;") && name.equals("getInstance") ||
+            type.equals("Lcom/waze/NativeManager;") && Set.of("getInstance", "isAppStarted", "onlineInit", "runMainThreadTask", "PostRunnable").contains(name) ||
+            type.equals("Lcom/waze/NativeManager;") && name.equals("Post") && method.getParameterTypes().equals(List.of("Ljava/lang/Runnable;")) ||
+            type.startsWith("Lcom/waze/") && name.equals("isGuestUser") ||
+            type.equals("Lcom/waze/ConfigManager;") && Set.of("getInstance", "onConfigSyncedFromServer", "onConfigSyncedToServer").contains(name) ||
             type.equals("Lcom/waze/mywaze/MyWazeNativeManager;") && name.equals("getInstance") ||
             type.equals("Lcom/waze/MoodManager;") && Set.of("canSetMood", "isBaby", "refreshMoodsList", "getUpScaledAddonDrawable").contains(name);
         if (change) seenMethods.add(type + "->" + name);
@@ -119,7 +121,7 @@ public class MutateBindingFixture {
             }
             if (!base) throw new AssertionError("Pinned fixture base.apk missing");
         }
-        if (args[2].equals("renamed") && (!seenTypes.equals(TYPES.keySet()) || seenMethods.size() < 25))
+        if (args[2].equals("renamed") && (!seenTypes.equals(TYPES.keySet()) || seenMethods.size() < 31))
             throw new AssertionError("Fixture mutation did not cover expected targets: " + seenTypes + seenMethods);
         System.out.println("Synthetic " + args[2] + " fixture created; " + seenTypes.size() + " renamed types and " + seenMethods.size() + " methods");
     }
