@@ -5,6 +5,9 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -186,11 +189,126 @@ internal fun booleanConfigResult(method: Method, fieldName: String): Pair<Int, I
     throw PatchException("Cannot trace $fieldName to a boolean result without crossing control flow")
 }
 
+/** JNI names are retained by Waze; Java startup names and ready fields are not. */
+internal fun BytecodePatchContext.nativeStartup(): Pair<MutableMethod, Int> {
+    val type = "Lcom/waze/NativeManager;"
+    val start = mutableClassDefBy(type).methods.filter { method ->
+        method.parameters() && method.returnType == "V" &&
+            method.calls().any { it.definingClass == type && it.name == "AppInitNTV" } &&
+            method.calls().any { it.definingClass == type && it.name == "AppStartNTV" }
+    }.toList().unique("native startup JNI sequence")
+    val code = start.code()
+    fun position(name: String) = code.mapIndexedNotNull { index, instruction ->
+        val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+        index.takeIf { ref?.definingClass == type && ref.name == name }
+    }.unique(name)
+    val init = position("AppInitNTV")
+    val launch = position("AppStartNTV")
+    // Older DEX emits const/4 true here; newer DEX reuses an already loaded true register.
+    val constant = code.getOrNull(init + 1)
+    val loadsTrue = constant?.opcode == Opcode.CONST_4 && (constant as? NarrowLiteralInstruction)?.narrowLiteral == 1
+    val ready = init + if (loadsTrue) 2 else 1
+    if (loadsTrue && (constant as OneRegisterInstruction).registerA != (code.getOrNull(ready) as? OneRegisterInstruction)?.registerA)
+        throw PatchException("Native readiness constant/register mismatch")
+    val field = (code.getOrNull(ready) as? ReferenceInstruction)?.reference as? FieldReference
+    if (ready >= launch || code[ready].opcode != Opcode.SPUT_BOOLEAN || field?.definingClass != type || field.type != "Z")
+        throw PatchException("Native readiness must follow AppInitNTV and precede AppStartNTV without intervening calls")
+    return start to ready
+}
+
+/** Restore the tiny public reflection contract, only after resolving its actual implementation.
+ * Keeping bridges on their original owner also covers CompanionInstaller and nested callbacks.
+ */
+private fun BytecodePatchContext.runtimeAliases(config: Boolean, account: Boolean) {
+    val native = "Lcom/waze/NativeManager;"
+    fun hierarchy(type: String) = generateSequence(classDefBy(type)) { it.superclass?.let { parent -> classDefByOrNull(parent) } }
+    fun exists(type: String, name: String) = hierarchy(type).any { owner -> owner.methods.any { it.name == name } }
+    fun bridge(type: String, name: String, result: String, static: Boolean, params: List<String>, registers: Int, body: String) {
+        val method = MutableMethod(ImmutableMethod(type, name,
+            params.map { ImmutableMethodParameter(it, emptySet(), null) }, result,
+            AccessFlags.PUBLIC.value or AccessFlags.SYNTHETIC.value or (if (static) AccessFlags.STATIC.value else 0),
+            emptySet(), emptySet(), ImmutableMethodImplementation(registers, emptyList(), emptyList(), emptyList())))
+        method.addInstructions(0, body)
+        mutableClassDefBy(type).methods.add(method)
+        println("Waze runtime bridge $type->$name")
+    }
+    fun singleton(type: String): Method {
+        val method = classDefBy(type).methods.filter {
+            it.parameters() && it.returnType == type && AccessFlags.STATIC.isSet(it.accessFlags) && AccessFlags.PUBLIC.isSet(it.accessFlags)
+        }.toList().unique("public singleton $type")
+        val readsInstance = method.code().any { instruction ->
+            val field = (instruction as? ReferenceInstruction)?.reference as? FieldReference
+            instruction.opcode == Opcode.SGET_OBJECT && field?.definingClass == type && field.type == type
+        }
+        val resolvesInstance = method.code().any { instruction ->
+            instruction.opcode == Opcode.CONST_CLASS && ((instruction as? ReferenceInstruction)?.reference as? TypeReference)?.type == type
+        } && method.calls().any { it.parameterTypes.map(CharSequence::toString) == listOf("Ljava/lang/Class;") && it.returnType == "Ljava/lang/Object;" }
+        if (!readsInstance && !resolvesInstance) throw PatchException("Singleton provider changed: $type")
+        return method
+    }
+    fun singletonAlias(type: String) {
+        if (!exists(type, "getInstance")) {
+            val target = singleton(type)
+            bridge(type, "getInstance", type, true, emptyList(), 1,
+                "invoke-static {}, $target\nmove-result-object v0\nreturn-object v0")
+        }
+    }
+    if (!exists(native, "Post")) {
+        val target = classDefBy(native).methods.filter { method ->
+            !AccessFlags.STATIC.isSet(method.accessFlags) && AccessFlags.PUBLIC.isSet(method.accessFlags) &&
+                method.parameters("Ljava/lang/Runnable;") && method.returnType == "Z" &&
+                method.calls().any { ref -> ref.parameterTypes.map(CharSequence::toString) == listOf("Ljava/lang/Runnable;") &&
+                    ref.returnType == "Z" && isSubtype(ref.definingClass, "Landroid/os/Handler;") &&
+                    classDefBy(ref.definingClass).methods.any { it.name == "nativeMsgDispatcherNTV" && AccessFlags.NATIVE.isSet(it.accessFlags) } }
+        }.toList().unique("native looper enqueue")
+        val getter = singleton(native)
+        val field = getter.code().mapNotNull { instruction ->
+            ((instruction as? ReferenceInstruction)?.reference as? FieldReference)?.takeIf {
+                instruction.opcode == Opcode.SGET_OBJECT && it.definingClass == native && it.type == native }
+        }.distinct().unique("native singleton backing field")
+        bridge(native, "Post", "Z", true, listOf("Ljava/lang/Runnable;"), 2,
+            "sget-object v0, $field\nif-eqz v0, :unavailable\ninvoke-virtual {v0, p0}, $target\nmove-result v0\nreturn v0\n:unavailable\nconst/4 v0, 0x0\nreturn v0")
+    }
+    if (config || account) {
+        if (!exists(native, "isAppStarted")) {
+            val (start, ready) = nativeStartup()
+            val field = (start.code()[ready] as ReferenceInstruction).reference as FieldReference
+            bridge(native, "isAppStarted", "Z", true, emptyList(), 1, "sget-boolean v0, $field\nreturn v0")
+        }
+        singletonAlias(native)
+    }
+    if (config) singletonAlias("Lcom/waze/ConfigManager;")
+    if (account) {
+        val type = "Lcom/waze/mywaze/MyWazeNativeManager;"
+        singletonAlias(type)
+        if (!exists(type, "isGuestUser")) {
+            val target = hierarchy(type).flatMap { it.methods }.filter { method ->
+                method.parameters() && method.returnType == "Z" && AccessFlags.PUBLIC.isSet(method.accessFlags) &&
+                    !AccessFlags.STATIC.isSet(method.accessFlags) && method.calls().size == 1 &&
+                    method.calls().single().let { it.definingClass == type && it.name == "isGuestUserNTV" && it.parameterTypes.isEmpty() && it.returnType == "Z" }
+            }.toList().unique("guest account native accessor")
+            bridge(type, "isGuestUser", "Z", false, emptyList(), 2,
+                "invoke-virtual {p0}, $target\nmove-result v0\nreturn v0")
+        }
+    }
+}
+
 internal fun BytecodePatchContext.configSynced(): MutableMethod {
     val manager = mutableClassDefBy("Lcom/waze/ConfigManager;")
     val fromServer = manager.methods.filter { it.name == "onConfigSyncedFromServer" && it.parameters() && it.returnType == "V" }.toList()
     if (fromServer.isNotEmpty()) return fromServer.unique("server config callback").also {
         if (it.implementation == null || it.calls().isEmpty()) throw PatchException("Server config callback has no dispatcher")
+    }
+    // New builds retain the JNI callback on the base class but obfuscate its Java delegate.
+    // Schedule the reapply from the server callback itself, never the to-server completion.
+    val callbacks = generateSequence(classDefBy(manager.type)) { it.superclass?.let { parent -> classDefByOrNull(parent) } }
+        .flatMap { it.methods }.filter { it.name == "onConfigSyncedFromServerJNI" && it.parameters() && it.returnType == "V" }.toList()
+    if (callbacks.isNotEmpty()) {
+        val callback = callbacks.unique("server config JNI callback")
+        if (callback.calls().none { it.name == "post" && it.parameterTypes.map(CharSequence::toString) == listOf("Ljava/lang/Runnable;") &&
+                it.returnType == "Z" && isSubtype(it.definingClass, "Landroid/os/Handler;") })
+            throw PatchException("Server config JNI callback has no main-looper dispatch")
+        return mutableClassDefBy(callback.definingClass).methods.single { it == callback }
     }
     return manager.methods.filter { method ->
         method.parameters() && method.returnType == "V" && method.calls().any {
@@ -261,6 +379,7 @@ internal fun BytecodePatchContext.bindExtension(extension: String, context: Bool
         if (!AccessFlags.PUBLIC.isSet(method.accessFlags) || AccessFlags.STATIC.isSet(method.accessFlags) != static)
             throw PatchException("Runtime API access changed: $type->$name")
     }
+    runtimeAliases(config != null, extension.endsWith("/AndroidAutoSettings;"))
     val native = "Lcom/waze/NativeManager;"
     api(native, "Post", "Z", true, "Ljava/lang/Runnable;")
     if (config != null || extension.endsWith("/AndroidAutoSettings;")) {
