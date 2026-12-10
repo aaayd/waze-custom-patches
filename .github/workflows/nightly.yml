@@ -2,7 +2,7 @@ name: Nightly Waze release
 
 on:
   schedule:
-    # Several daily attempts: APKMirror intermittently blocks runners, and unchanged versions are skipped.
+    # Several daily attempts: APKMirror rate-limits runners, and unchanged versions are skipped.
     - cron: '0 0,6,12,18 * * *'
   workflow_dispatch:
     inputs:
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     outputs:
       build: ${{ steps.upstream.outputs.build }}
       tag: ${{ steps.upstream.outputs.tag }}
@@ -63,7 +63,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: write
       actions: read
@@ -99,7 +99,7 @@ jobs:
           path.write_bytes(base64.b64decode(value, validate=True))
           path.chmod(0o600)
           PY
-      - name: Build and validate all eight patches
+      - name: Build and validate all nine patches
         env:
           WAZE_STORE_PASSWORD: ${{ secrets.WAZE_STORE_PASSWORD }}
           WAZE_KEY_PASSWORD: ${{ secrets.WAZE_KEY_PASSWORD }}

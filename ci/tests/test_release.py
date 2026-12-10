@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import sys
@@ -42,15 +43,15 @@ class DiscoveryTests(unittest.TestCase):
                 with self.assertRaises(HTTPError):
                     upstream.published_waze_releases("owner/repo")
 
-    def response(self, status, text="<p>ok</p>"):
-        result = Mock(status_code=status, text=text)
+    def response(self, status, text="<p>ok</p>", headers=None):
+        result = Mock(status_code=status, text=text, headers=headers or {})
         result.raise_for_status.side_effect = None if status < 400 else RuntimeError(f"HTTP {status}")
         return result
 
     def test_listing_retries_transient_edge_rejections(self):
         session = Mock()
         session.get.side_effect = [self.response(403), self.response(503), self.response(200)]
-        with patch.object(upstream.time, "sleep") as sleep:
+        with patch.object(upstream.time, "sleep") as sleep, contextlib.redirect_stdout(io.StringIO()):
             document = upstream.page(session, upstream.LISTING)
         self.assertEqual(document.p.text, "ok")
         self.assertEqual(session.get.call_count, 3)
@@ -59,10 +60,19 @@ class DiscoveryTests(unittest.TestCase):
     def test_listing_fails_after_retries_are_exhausted(self):
         session = Mock()
         session.get.return_value = self.response(403)
-        with patch.object(upstream.time, "sleep") as sleep, self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+        with patch.object(upstream.time, "sleep") as sleep, contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "HTTP 403"):
             upstream.page(session, upstream.LISTING)
         self.assertEqual(session.get.call_count, len(upstream.RETRY_DELAYS) + 1)
         self.assertEqual(sleep.call_count, len(upstream.RETRY_DELAYS))
+
+    def test_listing_honours_bounded_retry_after(self):
+        session = Mock()
+        session.get.side_effect = [self.response(429, headers={"Retry-After": "300"}),
+                                   self.response(429, headers={"Retry-After": "86400"}), self.response(200)]
+        with patch.object(upstream.time, "sleep") as sleep, contextlib.redirect_stdout(io.StringIO()):
+            upstream.page(session, upstream.LISTING)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [300, upstream.MAX_RETRY_AFTER])
 
     def test_listing_does_not_retry_missing_pages(self):
         session = Mock()

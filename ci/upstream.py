@@ -14,9 +14,10 @@ from release_config import BUNDLE_SERIES
 
 BASE = "https://www.apkmirror.com"
 LISTING = BASE + "/apk/waze/waze-gps-maps-traffic-alerts-live-navigation/"
-# APKMirror's edge intermittently rejects CI runners; these responses are worth retrying.
+# APKMirror rate-limits CI runners; back off and retry these responses.
 TRANSIENT_STATUSES = {403, 429, 500, 502, 503, 504}
-RETRY_DELAYS = (20, 60, 150)
+RETRY_DELAYS = (30, 90, 240, 480)
+MAX_RETRY_AFTER = 600
 
 
 def fixture_plan(version, force=False):
@@ -53,6 +54,9 @@ def page(session, url):
         response = session.get(url, timeout=60)
         if response.status_code not in TRANSIENT_STATUSES or delay is None:
             break
+        retry_after = response.headers.get("Retry-After", "")
+        if retry_after.isdigit():
+            delay = min(max(delay, int(retry_after)), MAX_RETRY_AFTER)
         print(f"APKMirror returned HTTP {response.status_code}; retrying in {delay}s", flush=True)
         time.sleep(delay)
     response.raise_for_status()
