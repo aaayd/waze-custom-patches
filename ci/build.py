@@ -73,6 +73,20 @@ def run(*args, capture=False):
     return result.stdout or ""
 
 
+def gradle(*args, attempts=3):
+    """Maven Central and the plugin portal rate-limit shared runners; retry dependency resolution."""
+    command = [str(ROOT / "gradlew.bat")] if os.name == "nt" else ["bash", str(ROOT / "gradlew")]
+    for attempt in range(1, attempts + 1):
+        try:
+            return run(*command, *args, "--no-daemon", "--console=plain")
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+            delay = 30 * 3 ** (attempt - 1)
+            print(f"Gradle failed (attempt {attempt}/{attempts}); retrying in {delay}s", flush=True)
+            time.sleep(delay)
+
+
 def inspect_apk(apk, aapt, signer):
     badging = run(aapt, "dump", "badging", apk, capture=True)
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging)
@@ -230,8 +244,7 @@ def main():
         fixture_inputs.append((fixture, fixture_source, fixture_work, fixture_report))
 
     bundle_version = f"{BUNDLE_SERIES}.{metadata['version_code']}"
-    gradle = [str(ROOT / "gradlew.bat")] if windows else ["bash", str(ROOT / "gradlew")]
-    run(*gradle, "themesJar", "--no-daemon", "--console=plain", f"-PwazeVersion={version}", f"-PbundleVersion={bundle_version}")
+    gradle("themesJar", f"-PwazeVersion={version}", f"-PbundleVersion={bundle_version}")
     patch_jar = ROOT / "build" / "libs" / f"waze-theme-selector-{bundle_version}.jar"
     patch_dex = work / "patch-dex"
     patch_dex.mkdir()
