@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -36,6 +37,49 @@ def fixture_plan(version, force=False):
             "fixture_version": version, "fixture_url": fixture["url"], "fixture_sha256": fixture["sha256"],
             "skip": False, "publish": False, "source_tag": "",
             "reason": f"Pinned Waze {version} compatibility test; artifacts only, no release or source update."}
+
+
+def github_json(url):
+    request = Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                                    "Accept": "application/vnd.github+json"})
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def quick_plan(repository, releases):
+    """Rebuild the newest published Waze from its stored original; artifacts only, no APKMirror."""
+    if not releases:
+        raise ValueError("Quick builds need a published Waze release")
+    latest = max(releases, key=lambda release: release["version_code"])
+    release = github_json(f"https://api.github.com/repos/{repository}/releases/tags/{latest['tag']}")
+    originals = [asset for asset in release["assets"]
+                 if re.fullmatch(rf"waze-{re.escape(latest['version'])}-original-arm64\.(apkm|apk)", asset["name"])]
+    if len(originals) != 1:
+        raise ValueError(f"Release {latest['tag']} has no single original package")
+    asset = originals[0]
+    return {"version": latest["version"], "version_code": latest["version_code"],
+            "extension": Path(asset["name"]).suffix,
+            "tag": f"waze-{latest['version']}-{latest['version_code']}-patches-{BUNDLE_SERIES}",
+            "original_url": asset["browser_download_url"], "original_size": asset["size"],
+            "skip": False, "publish": False, "source_tag": "", "quick": True,
+            "reason": f"Quick test build of published Waze {latest['version']} ({latest['version_code']}); "
+                      "artifacts only, no release or source update."}
+
+
+def download_original(metadata, destination):
+    url = metadata["original_url"]
+    if urlparse(url).hostname != "github.com" or metadata.get("publish") is not False:
+        raise ValueError("Stored originals are only used for unpublished quick builds")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(".partial")
+    with urlopen(url, timeout=300) as response, temporary.open("wb") as output:
+        shutil.copyfileobj(response, output)
+    with temporary.open("rb") as source:
+        magic = source.read(4)
+    if temporary.stat().st_size != metadata["original_size"] or magic != b"PK\x03\x04":
+        temporary.unlink()
+        raise ValueError("Stored original download is incomplete")
+    temporary.replace(destination)
 
 
 def download_fixture(metadata, destination):
@@ -173,12 +217,18 @@ def main():
     parser.add_argument("--metadata", default="build/upstream.json")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--fixture-version", help="Pinned version for forced tests without live upstream discovery")
+    parser.add_argument("--quick", action="store_true", help="Rebuild the newest published Waze for testing; never publishes")
     args = parser.parse_args()
+    if args.quick and args.fixture_version:
+        parser.error("--quick and --fixture-version are separate test modes")
     session = requests.Session(impersonate="chrome")
     metadata_path = Path(args.metadata)
     if args.command == "check":
         if args.fixture_version:
             metadata = fixture_plan(args.fixture_version, args.force)
+        elif args.quick:
+            repository = os.environ["GITHUB_REPOSITORY"]
+            metadata = quick_plan(repository, published_waze_releases(repository))
         else:
             metadata = discover(session)
             repository = os.environ["GITHUB_REPOSITORY"]
@@ -190,12 +240,14 @@ def main():
             with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                 output.write(f"build={'false' if metadata['skip'] else 'true'}\ntag={metadata['tag']}\n"
                              f"publish={str(metadata['publish']).lower()}\nsource_tag={metadata['source_tag']}\n"
-                             f"reason={metadata['reason']}\n")
+                             f"quick={str(metadata.get('quick', False)).lower()}\nreason={metadata['reason']}\n")
     else:
         metadata = json.loads(metadata_path.read_text())
         path = Path("downloads") / f"waze-{metadata['version']}-original-arm64{metadata['extension']}"
         if metadata.get("fixture_version"):
             download_fixture(metadata, path)
+        elif metadata.get("quick"):
+            download_original(metadata, path)
         else:
             download(session, metadata, path)
         metadata["input"] = str(path)

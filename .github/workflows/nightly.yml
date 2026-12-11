@@ -14,6 +14,10 @@ on:
         description: Optional pinned Waze version for forced tests without APKMirror discovery
         type: string
         default: ''
+      quick:
+        description: Quick installable test build (~5-8 min) of the newest published Waze; skips older versions, never publishes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
       tag: ${{ steps.upstream.outputs.tag }}
       publish: ${{ steps.upstream.outputs.publish }}
       source_tag: ${{ steps.upstream.outputs.source_tag }}
+      quick: ${{ steps.upstream.outputs.quick }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -43,9 +48,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force || false }}
           FIXTURE_VERSION: ${{ inputs.fixture_version || '' }}
+          QUICK: ${{ inputs.quick || false }}
         shell: bash
         run: |
           args=()
+          if [[ "$QUICK" == "true" ]]; then args+=(--quick); fi
           if [[ "$FORCE" == "true" ]]; then args+=(--force); fi
           if [[ -n "$FIXTURE_VERSION" ]]; then args+=(--fixture-version "$FIXTURE_VERSION"); fi
           python ci/upstream.py check "${args[@]}"
@@ -104,10 +111,13 @@ jobs:
           WAZE_STORE_PASSWORD: ${{ secrets.WAZE_STORE_PASSWORD }}
           WAZE_KEY_PASSWORD: ${{ secrets.WAZE_KEY_PASSWORD }}
           WAZE_RELEASE_CERT_SHA256: ${{ vars.WAZE_RELEASE_CERT_SHA256 }}
+          QUICK: ${{ needs.check.outputs.quick }}
         shell: bash
         run: |
           set -o pipefail
-          python ci/build.py --keystore "$RUNNER_TEMP/waze-release.p12" 2>&1 | tee build/nightly.log
+          args=()
+          if [[ "$QUICK" == "true" ]]; then args+=(--quick); fi
+          python ci/build.py --keystore "$RUNNER_TEMP/waze-release.p12" "${args[@]}" 2>&1 | tee build/nightly.log
       - name: Publish complete release
         if: needs.check.outputs.publish == 'true'
         env:

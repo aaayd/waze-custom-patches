@@ -63,6 +63,14 @@ them sooner, run the workflow with `force` and download its build artifacts.
 Changing the patch series does not bypass the Waze version gate or update the
 public Morphe source. The publishing step rechecks the gate before any upload.
 
+For an installable test APK, run the workflow with `quick=true`. It rebuilds the
+newest published Waze from the original stored in that release (no APKMirror),
+applies all nine patches, validates that APK, and signs it with the release key,
+so it installs over an existing release build. It skips the older pinned versions,
+single-patch APKs and obfuscation tests, so it takes minutes instead of about
+half an hour. Quick builds never publish or update the Morphe source; download
+the APK from the run's `waze-build` artifact.
+
 To test independently of APKMirror availability, set `force=true` and
 `fixture_version=5.28.90.901` in the manual workflow. This explicitly selects a
 full-support version from the pinned manifest and downloads its verified mirror.

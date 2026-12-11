@@ -110,6 +110,42 @@ class ReleaseGateTests(unittest.TestCase):
             releases.assert_not_called()
             self.assertFalse(json.loads(output.read_text())["publish"])
 
+    def test_quick_plan_uses_newest_published_original_and_never_publishes(self):
+        releases = [waze("5.29.0.0", 1030757, "1.19"), waze("5.29.4.900", 1030758, "1.19"), waze("5.28.5.0", 1030754)]
+        asset = {"name": "waze-5.29.4.900-original-arm64.apkm", "size": 101511060,
+                 "browser_download_url": "https://github.com/owner/repo/releases/download/t/waze-5.29.4.900-original-arm64.apkm"}
+        other = {"name": "waze-5.29.4.900-patched-arm64.apk", "size": 1, "browser_download_url": "https://github.com/x"}
+        with patch.object(upstream, "github_json", return_value={"assets": [other, asset]}) as api:
+            plan = upstream.quick_plan("owner/repo", releases)
+        self.assertTrue(api.call_args.args[0].endswith("/releases/tags/waze-5.29.4.900-1030758-patches-1.19"))
+        self.assertEqual((plan["version"], plan["version_code"], plan["extension"]), ("5.29.4.900", 1030758, ".apkm"))
+        self.assertEqual(plan["tag"], f"waze-5.29.4.900-1030758-patches-{upstream.BUNDLE_SERIES}")
+        self.assertEqual((plan["publish"], plan["skip"], plan["source_tag"], plan["quick"]), (False, False, "", True))
+        self.assertEqual(plan["original_url"], asset["browser_download_url"])
+
+    def test_quick_plan_requires_a_single_stored_original(self):
+        with self.assertRaisesRegex(ValueError, "published Waze release"):
+            upstream.quick_plan("owner/repo", [])
+        for assets in ([], [{"name": "waze-5.24.90.901-original-arm64.apkm"}, {"name": "waze-5.24.90.901-original-arm64.apk"}]):
+            with patch.object(upstream, "github_json", return_value={"assets": assets}), \
+                    self.assertRaisesRegex(ValueError, "no single original"):
+                upstream.quick_plan("owner/repo", [waze()])
+
+    def test_stored_original_download_is_limited_to_unpublished_quick_builds(self):
+        metadata = {"original_url": "https://github.com/owner/repo/releases/download/t/a.apkm", "original_size": 4, "publish": False}
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "a.apkm"
+            for changed in ({"publish": True}, {"original_url": "https://example.com/a.apkm"}):
+                with patch.object(upstream, "urlopen") as fetch, self.assertRaisesRegex(ValueError, "unpublished quick"):
+                    upstream.download_original({**metadata, **changed}, destination)
+                fetch.assert_not_called()
+            with patch.object(upstream, "urlopen", return_value=io.BytesIO(b"PK\x03")), self.assertRaisesRegex(ValueError, "incomplete"):
+                upstream.download_original(metadata, destination)
+            self.assertFalse(destination.exists())
+            with patch.object(upstream, "urlopen", return_value=io.BytesIO(b"PK\x03\x04")):
+                upstream.download_original(metadata, destination)
+            self.assertEqual(destination.read_bytes(), b"PK\x03\x04")
+
     def test_fixture_download_rechecks_identity_and_publication_flags(self):
         import build
         metadata = upstream.fixture_plan("5.28.90.901", force=True)
