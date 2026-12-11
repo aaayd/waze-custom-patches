@@ -132,11 +132,12 @@ class ReleaseGateTests(unittest.TestCase):
                 upstream.quick_plan("owner/repo", [waze()])
 
     def test_stored_original_download_is_limited_to_unpublished_quick_builds(self):
-        metadata = {"original_url": "https://github.com/owner/repo/releases/download/t/a.apkm", "original_size": 4, "publish": False}
+        metadata = {"original_url": "https://github.com/owner/repo/releases/download/t/a.apkm", "original_size": 4,
+                    "publish": False, "quick": True}
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "a.apkm"
-            for changed in ({"publish": True}, {"original_url": "https://example.com/a.apkm"}):
-                with patch.object(upstream, "urlopen") as fetch, self.assertRaisesRegex(ValueError, "unpublished quick"):
+            for changed in ({"publish": True}, {"quick": False}, {"original_url": "https://example.com/a.apkm"}):
+                with patch.object(upstream, "urlopen") as fetch, self.assertRaisesRegex(ValueError, "only used for quick"):
                     upstream.download_original({**metadata, **changed}, destination)
                 fetch.assert_not_called()
             with patch.object(upstream, "urlopen", return_value=io.BytesIO(b"PK\x03")), self.assertRaisesRegex(ValueError, "incomplete"):
@@ -145,6 +146,32 @@ class ReleaseGateTests(unittest.TestCase):
             with patch.object(upstream, "urlopen", return_value=io.BytesIO(b"PK\x03\x04")):
                 upstream.download_original(metadata, destination)
             self.assertEqual(destination.read_bytes(), b"PK\x03\x04")
+
+    def test_bundle_update_publishes_only_a_newer_series_for_the_newest_waze(self):
+        current = waze("5.29.4.900", 1030758, "1.19")
+        metadata = {"version": "5.29.4.900", "version_code": 1030758, "tag": "waze-5.29.4.900-1030758-patches-1.20"}
+        plan = upstream.bundle_update_plan(metadata, [waze("5.29.0.0", 1030757, "1.19"), current])
+        self.assertEqual((plan["publish"], plan["bundle_update"], plan["source_tag"]), (True, True, metadata["tag"]))
+        with self.assertRaisesRegex(ValueError, "already published"):
+            upstream.bundle_update_plan(metadata, [current, waze("5.29.4.900", 1030758, "1.20")])
+        with self.assertRaisesRegex(ValueError, "must be newer"):
+            upstream.bundle_update_plan(metadata, [current, waze("5.29.4.900", 1030758, "1.21")])
+        with self.assertRaisesRegex(ValueError, "newest published"):
+            upstream.bundle_update_plan(metadata, [current, waze("5.30.0.0", 1030760, "1.19")])
+        self.assertGreater(upstream.series("waze-1-2-patches-1.20"), upstream.series("waze-1-2-patches-1.9"))
+
+    def test_publisher_rechecks_bundle_update_before_uploading(self):
+        info = {"tag": "waze-5.29.4.900-1030758-patches-1.20", "version": "5.29.4.900", "version_code": 1030758,
+                "publish": True, "bundle_update": True}
+        with tempfile.TemporaryDirectory() as directory, patch.object(publish, "Path", side_effect=lambda p: Path(directory) / p), \
+                patch.dict(publish.os.environ, RELEASE_TAG=info["tag"], GITHUB_REPOSITORY="owner/repo"), \
+                patch.object(publish, "published_waze_releases", return_value=[waze("5.29.4.900", 1030758, "1.20")]), \
+                patch.object(publish.subprocess, "run") as run:
+            (Path(directory) / "dist/nightly").mkdir(parents=True)
+            (Path(directory) / "dist/nightly/build-info.json").write_text(json.dumps(info))
+            with self.assertRaisesRegex(ValueError, "already published"):
+                publish.main()
+        run.assert_not_called()
 
     def test_fixture_download_rechecks_identity_and_publication_flags(self):
         import build

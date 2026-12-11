@@ -68,8 +68,12 @@ newest published Waze from the original stored in that release (no APKMirror),
 applies all nine patches, validates that APK, and signs it with the release key,
 so it installs over an existing release build. It skips the older pinned versions,
 single-patch APKs and obfuscation tests, so it takes minutes instead of about
-half an hour. Quick builds never publish or update the Morphe source; download
-the APK from the run's `waze-build` artifact.
+half an hour. Download the APK from the run's `waze-build` artifact.
+
+A quick build only publishes when `publish_bundle=true` is also set. That releases
+the current patch bundle for the newest published Waze, without waiting for a
+new Waze version, and updates the Morphe source. It is refused unless
+`BUNDLE_SERIES` is newer than every bundle already published for that Waze build.
 
 To test independently of APKMirror availability, set `force=true` and
 `fixture_version=5.28.90.901` in the manual workflow. This explicitly selects a

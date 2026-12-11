@@ -15,7 +15,11 @@ on:
         type: string
         default: ''
       quick:
-        description: Quick installable test build (~5-8 min) of the newest published Waze; skips older versions, never publishes
+        description: Quick installable build (~5 min) of the newest published Waze; skips older versions
+        type: boolean
+        default: false
+      publish_bundle:
+        description: With quick, publish this patch bundle as a new release for that Waze (bundle series must be newer)
         type: boolean
         default: false
 
@@ -49,10 +53,12 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           FIXTURE_VERSION: ${{ inputs.fixture_version || '' }}
           QUICK: ${{ inputs.quick || false }}
+          PUBLISH_BUNDLE: ${{ inputs.publish_bundle || false }}
         shell: bash
         run: |
           args=()
           if [[ "$QUICK" == "true" ]]; then args+=(--quick); fi
+          if [[ "$PUBLISH_BUNDLE" == "true" ]]; then args+=(--publish-bundle); fi
           if [[ "$FORCE" == "true" ]]; then args+=(--force); fi
           if [[ -n "$FIXTURE_VERSION" ]]; then args+=(--fixture-version "$FIXTURE_VERSION"); fi
           python ci/upstream.py check "${args[@]}"

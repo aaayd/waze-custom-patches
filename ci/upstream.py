@@ -66,10 +66,30 @@ def quick_plan(repository, releases):
                       "artifacts only, no release or source update."}
 
 
+def series(tag):
+    match = re.search(r"-patches-(\d+)\.(\d+)$", tag)
+    return tuple(map(int, match.groups())) if match else (0, 0)
+
+
+def bundle_update_plan(metadata, releases):
+    """Publish a newer patch bundle for the newest published Waze without a new Waze build."""
+    newest = max((release["version_code"] for release in releases), default=None)
+    if newest != metadata["version_code"]:
+        raise ValueError("Bundle updates only republish the newest published Waze")
+    existing = [release for release in releases if release["version_code"] == newest]
+    if any(release["tag"] == metadata["tag"] for release in existing):
+        raise ValueError(f"{metadata['tag']} is already published")
+    if not all(series(metadata["tag"]) > series(release["tag"]) for release in existing):
+        raise ValueError("Bundle series must be newer than every published bundle for this Waze build")
+    return {"publish": True, "bundle_update": True, "source_tag": metadata["tag"],
+            "reason": f"Publishing patch bundle {BUNDLE_SERIES} for published Waze {metadata['version']} ({newest})."}
+
+
 def download_original(metadata, destination):
     url = metadata["original_url"]
-    if urlparse(url).hostname != "github.com" or metadata.get("publish") is not False:
-        raise ValueError("Stored originals are only used for unpublished quick builds")
+    if urlparse(url).hostname != "github.com" or not metadata.get("quick") or (
+            metadata.get("publish") is not False and not metadata.get("bundle_update")):
+        raise ValueError("Stored originals are only used for quick builds")
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".partial")
     with urlopen(url, timeout=300) as response, temporary.open("wb") as output:
@@ -217,8 +237,11 @@ def main():
     parser.add_argument("--metadata", default="build/upstream.json")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--fixture-version", help="Pinned version for forced tests without live upstream discovery")
-    parser.add_argument("--quick", action="store_true", help="Rebuild the newest published Waze for testing; never publishes")
+    parser.add_argument("--quick", action="store_true", help="Rebuild the newest published Waze from its stored original")
+    parser.add_argument("--publish-bundle", action="store_true", help="With --quick: publish a newer patch bundle for that Waze")
     args = parser.parse_args()
+    if args.publish_bundle and not args.quick:
+        parser.error("--publish-bundle requires --quick")
     if args.quick and args.fixture_version:
         parser.error("--quick and --fixture-version are separate test modes")
     session = requests.Session(impersonate="chrome")
@@ -228,7 +251,10 @@ def main():
             metadata = fixture_plan(args.fixture_version, args.force)
         elif args.quick:
             repository = os.environ["GITHUB_REPOSITORY"]
-            metadata = quick_plan(repository, published_waze_releases(repository))
+            releases = published_waze_releases(repository)
+            metadata = quick_plan(repository, releases)
+            if args.publish_bundle:
+                metadata.update(bundle_update_plan(metadata, releases))
         else:
             metadata = discover(session)
             repository = os.environ["GITHUB_REPOSITORY"]

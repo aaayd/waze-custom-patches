@@ -146,8 +146,8 @@ def main():
     version = metadata["version"]
     if not re.fullmatch(r"\d+(\.\d+){3}", version) or not isinstance(metadata["version_code"], int):
         raise ValueError("Invalid upstream version metadata")
-    if args.quick and metadata.get("publish") is not False:
-        raise ValueError("Quick builds skip the compatibility matrix and must never publish")
+    if args.quick and metadata.get("publish") is not False and not metadata.get("bundle_update"):
+        raise ValueError("Quick builds only publish explicit bundle updates")
     source = (args.input or Path(metadata["input"])).resolve()
     if not args.keystore.is_file():
         raise ValueError("Persistent release keystore is required")
@@ -369,7 +369,7 @@ def main():
     metadata.update(bundle_version=bundle_version, patched=identity, changes=RELEASE_NOTES, compatible_versions=verified_versions,
                     source_commit=run("git", "rev-parse", "HEAD", capture=True).strip(),
                     quick=args.quick,
-                    validation="Quick test build: target version only; compatibility matrix, single-patch APKs and obfuscation tests skipped. Never published." if args.quick else "Semantic bytecode and native resource discovery, direct context bridges, data-flow and palette fixtures, full runtime method/base-class/field renaming and behavioral rejection tests across every pinned version, synthetic whole-APK obfuscation, native queue acceptance/rejection and runtime API bridges, ambiguity rejection, native ELF and branch validation, 2023/January seven-patch and April/July/full pinned regressions, missing/mismatched icon fallbacks and schema rejection, all 512 option combinations, independent feature APKs, signatures, package metadata, 16 KiB ZIP alignment. No device runtime test in CI.")
+                    validation="Quick build: target version only; compatibility matrix, single-patch APKs and obfuscation tests skipped." if args.quick else "Semantic bytecode and native resource discovery, direct context bridges, data-flow and palette fixtures, full runtime method/base-class/field renaming and behavioral rejection tests across every pinned version, synthetic whole-APK obfuscation, native queue acceptance/rejection and runtime API bridges, ambiguity rejection, native ELF and branch validation, 2023/January seven-patch and April/July/full pinned regressions, missing/mismatched icon fallbacks and schema rejection, all 512 option combinations, independent feature APKs, signatures, package metadata, 16 KiB ZIP alignment. No device runtime test in CI.")
     (output / "build-info.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (output / "SHA256SUMS.txt").write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(output.iterdir()) if p.is_file()))
     print(f"Release ready: {output}")

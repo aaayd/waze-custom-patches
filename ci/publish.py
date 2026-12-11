@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from upstream import published_waze_releases, release_plan
+from upstream import bundle_update_plan, published_waze_releases, release_plan
 
 
 def main():
@@ -15,10 +15,14 @@ def main():
     if info.get("publish") is not True:
         print("Build is artifacts only; publishing was not requested by the upstream check.")
         return
-    plan = release_plan(info, published_waze_releases(os.environ["GITHUB_REPOSITORY"]))
-    if not plan["publish"]:
-        print(plan["reason"])
-        return
+    releases = published_waze_releases(os.environ["GITHUB_REPOSITORY"])
+    if info.get("bundle_update"):
+        bundle_update_plan(info, releases)
+    else:
+        plan = release_plan(info, releases)
+        if not plan["publish"]:
+            print(plan["reason"])
+            return
     required = [f"waze-{info['version']}-original-arm64{info['extension']}",
                 f"waze-{info['version']}-patched-arm64.apk",
                 f"waze-theme-selector-{info['bundle_version']}.mpp",
@@ -45,7 +49,7 @@ The original split package needs a split-package installer or Morphe.
 The patched APK uses this repository's persistent signing key; an existing
 installation signed by another key cannot be updated with it.
 
-Original source: {info['variant_url']}
+Original source: {info.get('variant_url') or info['original_url']}
 Source commit: {info['source_commit']}
 """)
     # An interrupted upload leaves a draft. Reuse it on retry, never a published release.
